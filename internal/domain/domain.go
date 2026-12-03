@@ -89,6 +89,10 @@ type Booking struct {
 	LockIDs         []string  `json:"-" firestore:"lock_ids"`
 	CreatedAt       time.Time `json:"createdAt" firestore:"created_at"`
 	UpdatedAt       time.Time `json:"updatedAt" firestore:"updated_at"`
+
+	// A nil connection ID means the destination was not recorded. An empty ID denotes development mode.
+	DestinationConnectionID *string `json:"-" firestore:"destination_connection_id,omitempty"`
+	DestinationCalendarID   string  `json:"-" firestore:"destination_calendar_id"`
 }
 
 type ExternalBlock struct {
