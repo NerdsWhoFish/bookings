@@ -115,37 +115,40 @@ func (s *Service) Create(ctx context.Context, request Request) (Confirmation, er
 		LockIDs:         lockIDs(request.Start, end, meeting),
 		CreatedAt:       now,
 		UpdatedAt:       now,
+
+		DestinationConnectionID: &meeting.DestinationConnectionID,
+		DestinationCalendarID:   meeting.DestinationCalendarID,
 	}
 	if err := s.store.ClaimBooking(ctx, booking); err != nil {
 		return Confirmation{}, err
 	}
 
-	connection, err := s.store.GetConnection(ctx, meeting.DestinationConnectionID)
+	connection, err := s.store.GetConnection(ctx, *booking.DestinationConnectionID)
 	if err != nil {
-		if meeting.DestinationConnectionID == "" {
+		if *booking.DestinationConnectionID == "" {
 			connection = domain.CalendarConnection{ID: "dev"}
 		} else {
 			_ = s.store.FailBooking(ctx, booking.ID)
 			return Confirmation{}, err
 		}
 	}
-	eventID, err := s.calendar.CreateEvent(ctx, connection, meeting.DestinationCalendarID, booking, meeting)
+	eventID, err := s.calendar.CreateEvent(ctx, connection, booking.DestinationCalendarID, booking, meeting)
 	if err != nil {
 		_ = s.store.FailBooking(ctx, booking.ID)
 		return Confirmation{}, err
 	}
 	shadowEventIDs := make([]string, 0, len(meeting.BlockerEmails))
 	for index, email := range meeting.BlockerEmails {
-		shadowID, err := s.calendar.CreateBlockEvent(ctx, connection, meeting.DestinationCalendarID, booking, meeting, email, index)
+		shadowID, err := s.calendar.CreateBlockEvent(ctx, connection, booking.DestinationCalendarID, booking, meeting, email, index)
 		if err != nil {
-			cleanupErr := s.deleteCalendarEvents(ctx, connection, meeting.DestinationCalendarID, append([]string{eventID}, shadowEventIDs...))
+			cleanupErr := s.deleteCalendarEvents(ctx, connection, booking.DestinationCalendarID, append([]string{eventID}, shadowEventIDs...))
 			_ = s.store.FailBooking(ctx, booking.ID)
 			return Confirmation{}, errors.Join(err, cleanupErr)
 		}
 		shadowEventIDs = append(shadowEventIDs, shadowID)
 	}
 	if err := s.store.ConfirmBooking(ctx, booking.ID, eventID, shadowEventIDs); err != nil {
-		cleanupErr := s.deleteCalendarEvents(ctx, connection, meeting.DestinationCalendarID, append([]string{eventID}, shadowEventIDs...))
+		cleanupErr := s.deleteCalendarEvents(ctx, connection, booking.DestinationCalendarID, append([]string{eventID}, shadowEventIDs...))
 		_ = s.store.FailBooking(ctx, booking.ID)
 		return Confirmation{}, errors.Join(err, cleanupErr)
 	}
@@ -162,19 +165,27 @@ func (s *Service) Cancel(ctx context.Context, id, token string) error {
 	if !securetoken.EqualHash(token, booking.CancelTokenHash) {
 		return errors.New("invalid cancellation token")
 	}
-	meeting, err := s.store.GetMeetingTypeRecord(ctx, booking.MeetingTypeID)
-	if err != nil {
-		return err
+	calendarID := booking.DestinationCalendarID
+	var connectionID string
+	if booking.DestinationConnectionID != nil {
+		connectionID = *booking.DestinationConnectionID
+	} else {
+		meeting, err := s.store.GetMeetingTypeRecord(ctx, booking.MeetingTypeID)
+		if err != nil {
+			return err
+		}
+		connectionID = meeting.DestinationConnectionID
+		calendarID = meeting.DestinationCalendarID
 	}
-	connection, err := s.store.GetConnection(ctx, meeting.DestinationConnectionID)
+	connection, err := s.store.GetConnection(ctx, connectionID)
 	if err != nil {
-		if meeting.DestinationConnectionID != "" {
+		if connectionID != "" {
 			return err
 		}
 		connection = domain.CalendarConnection{ID: "dev"}
 	}
 	eventIDs := append([]string{booking.EventID}, booking.ShadowEventIDs...)
-	if err := s.deleteCalendarEvents(ctx, connection, meeting.DestinationCalendarID, eventIDs); err != nil {
+	if err := s.deleteCalendarEvents(ctx, connection, calendarID, eventIDs); err != nil {
 		return err
 	}
 	_, err = s.store.CancelBooking(ctx, id)
